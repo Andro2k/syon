@@ -11,8 +11,9 @@ use crate::{
     bridge::EngineBridge,
     models::{MusicModel, PlaylistContents, UiState},
 };
+use gpui_kit::assets::IconName as CatalogIcon;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, StyledExt as _,
+    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, StyledExt as _,
     WindowExt as _,
     button::{Button, ButtonVariant, ButtonVariants as _},
     h_flex,
@@ -31,6 +32,8 @@ use syon_app::{QueueEntry, Track, VideoId};
 
 /// Pistas de la cola de las que se pide la carátula.
 const QUEUE_COVERS: usize = 10;
+/// Pistas de la cola que se muestran en «a continuación».
+const UP_NEXT: usize = 3;
 
 /// Una duración como `m:ss`, o `h:mm:ss` si pasa de una hora.
 fn clock(duration: Duration) -> String {
@@ -361,6 +364,12 @@ impl MusicView {
                 info = info.child(div().text_color(muted).child(t!("music-nothing-playing")));
             }
         }
+        let volume = self.pending_volume.unwrap_or(music.volume);
+        let (play_icon, play_tip) = if paused {
+            (CatalogIcon::Play, t!("music-resume"))
+        } else {
+            (CatalogIcon::Pause, t!("music-pause"))
+        };
         info = info.child(
             h_flex()
                 .gap_2()
@@ -370,11 +379,10 @@ impl MusicView {
                     "press-music-pause",
                     Button::new("music-pause")
                         .primary()
-                        .label(if paused {
-                            t!("music-resume")
-                        } else {
-                            t!("music-pause")
-                        })
+                        .large()
+                        .rounded_full()
+                        .icon(Icon::new(play_icon))
+                        .tooltip(play_tip)
                         .disabled(!has_track)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let result = this.bridge.music_pause(!paused);
@@ -385,7 +393,11 @@ impl MusicView {
                 .child(pressable(
                     "press-music-skip",
                     Button::new("music-skip")
-                        .label(t!("music-skip"))
+                        .ghost()
+                        .large()
+                        .rounded_full()
+                        .icon(Icon::new(CatalogIcon::SkipForward))
+                        .tooltip(t!("music-skip"))
                         .disabled(!has_track)
                         .on_click(cx.listener(|this, _, _, cx| {
                             let result = this.bridge.music_skip();
@@ -393,18 +405,21 @@ impl MusicView {
                             cx.notify();
                         })),
                 ))
-                .child(div().w(px(16.0)))
-                .child(div().text_sm().text_color(muted).child(t!("music-volume")))
-                .child(div().w(px(180.0)).child(Slider::new(&self.volume)))
+                .child(div().w(px(12.0)))
                 .child(
-                    div()
-                        .w(px(44.0))
-                        .text_sm()
-                        .child(format!("{}%", self.pending_volume.unwrap_or(music.volume))),
-                ),
+                    Icon::new(if volume == 0 {
+                        CatalogIcon::VolumeX
+                    } else {
+                        CatalogIcon::Volume2
+                    })
+                    .size_4()
+                    .text_color(muted),
+                )
+                .child(div().w(px(160.0)).child(Slider::new(&self.volume)))
+                .child(div().w(px(44.0)).text_sm().child(format!("{volume}%"))),
         );
 
-        let mut panel = card(cx).child(
+        let mut left = v_flex().flex_1().min_w(px(360.0)).gap_2().child(
             h_flex()
                 .gap_4()
                 .items_start()
@@ -412,45 +427,72 @@ impl MusicView {
                 .child(info),
         );
         if let Some(failure) = &music.failure {
-            panel = panel.child(
+            left = left.child(
                 div()
                     .text_sm()
                     .text_color(danger)
                     .child(t!("music-last-failure", reason = failure.as_str())),
             );
         }
-        let next = music.queue.first();
-        panel = panel.child(Self::section_title(t!("music-up-next"), cx));
-        panel.child(match next {
-            Some(entry) => h_flex()
-                .gap_3()
-                .items_center()
-                .p_2()
-                .rounded_lg()
-                .bg(secondary)
-                .child(self.cover(Some(&entry.track), 40.0, cx))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .truncate()
-                        .child(SharedString::from(format!(
-                            "{} - {}",
-                            entry.track.title, entry.track.artist
-                        ))),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(muted)
-                        .child(clock(entry.track.duration)),
-                ),
-            None => h_flex()
-                .p_2()
-                .text_sm()
-                .text_color(muted)
-                .child(t!("music-queue-empty")),
-        })
+
+        let mut next = v_flex()
+            .w(px(300.0))
+            .flex_none()
+            .gap_2()
+            .child(Self::section_title(t!("music-up-next"), cx));
+        if music.queue.is_empty() {
+            next = next.child(
+                div()
+                    .text_sm()
+                    .text_color(muted)
+                    .child(t!("music-queue-empty")),
+            );
+        }
+        for entry in music.queue.iter().take(UP_NEXT) {
+            next = next.child(
+                h_flex()
+                    .gap_3()
+                    .items_center()
+                    .p_2()
+                    .rounded_lg()
+                    .bg(secondary)
+                    .child(self.cover(Some(&entry.track), 40.0, cx))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .child(SharedString::from(entry.track.title.clone())),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .truncate()
+                                    .child(SharedString::from(entry.track.artist.clone())),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(clock(entry.track.duration)),
+                    ),
+            );
+        }
+        let more = music.queue.len().saturating_sub(UP_NEXT);
+        if more > 0 {
+            next = next.child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(t!("music-up-next-more", count = more)),
+            );
+        }
+
+        card(cx).child(h_flex().gap_6().items_start().flex_wrap().child(left).child(next))
     }
 
     /// Cuadrícula de las últimas pistas con su carátula; tocar una la pone en la cola.

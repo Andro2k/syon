@@ -12,7 +12,6 @@ music-requested-by = Pedida por { $name }
 music-pause = Pausar
 music-resume = Reanudar
 music-skip = Saltar
-music-volume = Volumen
 music-last-failure = La última pista falló: { $reason }
 
 music-request-title = Pedir una pista
@@ -51,3 +50,4 @@ music-click-to-queue = Toca una carátula para ponerla otra vez en la cola.
 music-trending-title = Tendencias
 music-trending-empty = Todavía no hay suficientes reproducciones para un ranking.
 music-plays = { $count } reproducciones
+music-up-next-more = y { $count } más en la cola
