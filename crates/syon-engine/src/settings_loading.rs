@@ -143,6 +143,12 @@ impl Engine {
         self.save_edited(|settings| settings.ui = ui)
     }
 
+    /// Guarda la voz elegida (`[tts.supertonic] voice`) con las mismas garantías que [`Self::save_ui`]. Se aplica a
+    /// la frase siguiente, sin reiniciar.
+    pub fn save_voice(&mut self, voice: u32) -> Result<Vec<String>, String> {
+        self.save_edited(|settings| settings.tts.supertonic.voice = voice)
+    }
+
     /// Guarda la sección `[overlay]` (servidor, apariencia y widgets) con las mismas garantías que [`Self::save_ui`].
     /// El servidor y los widgets leen sus ajustes al arrancar: lo guardado se aplica al reiniciar SYON.
     pub fn save_overlay(&mut self, overlay: OverlaySettings) -> Result<Vec<String>, String> {

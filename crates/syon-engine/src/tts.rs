@@ -27,7 +27,7 @@ use syon_app::{
 };
 use syon_domain::{ChatEmote, Event, EventKind};
 use syon_tts_rodio::RodioPlayer;
-use syon_tts_supertonic::{SupertonicEngine, is_model_complete};
+use syon_tts_supertonic::{SupertonicEngine, VoiceLibrary, is_model_complete};
 use tokio::{
     runtime::Handle,
     sync::{Notify, oneshot, watch},
@@ -43,6 +43,11 @@ const FAILURE_WARNING_INTERVAL: Duration = Duration::from_secs(10);
 /// Carpeta del modelo Supertonic-3, junto al ejecutable en `resources/tts/` o en `models/` dentro de la
 /// caché.
 const MODEL_DIR_NAME: &str = "supertonic-3-int8-2026-05-11";
+
+/// Si el modelo de voz está instalado, junto al ejecutable o en la caché.
+pub(crate) fn is_model_installed(cache_dir: &Path) -> bool {
+    is_model_complete(&installed_model_dir(cache_dir))
+}
 
 fn installed_model_dir(cache_dir: &Path) -> PathBuf {
     if let Ok(executable) = std::env::current_exe()
@@ -125,6 +130,8 @@ impl Shared {
 /// Frase encolada y, opcionalmente, canal que espera su resultado.
 struct QueuedSpeech {
     text: SpeechText,
+    /// Voz pedida para esta frase; sin ella, la elegida.
+    voice: Option<u32>,
     completion: Option<oneshot::Sender<Result<(), TtsError>>>,
 }
 
@@ -142,6 +149,15 @@ impl TtsHandle {
     ///
     /// Devuelve el error de validación si el texto queda vacío o es demasiado largo.
     pub fn speak(&self, text: &str) -> Result<(), TtsError> {
+        self.enqueue(text, None)
+    }
+
+    /// Como [`Self::speak`], pero con la voz `voice`, para oírla sin guardarla.
+    pub fn preview(&self, text: &str, voice: u32) -> Result<(), TtsError> {
+        self.enqueue(text, Some(voice))
+    }
+
+    fn enqueue(&self, text: &str, voice: Option<u32>) -> Result<(), TtsError> {
         let text = SpeechText::new(text)?;
         let displaced = {
             let mut queue = self
@@ -160,6 +176,7 @@ impl TtsHandle {
             }
             queue.push_back(QueuedSpeech {
                 text,
+                voice,
                 completion: None,
             });
             displaced
@@ -195,6 +212,7 @@ impl TtsHandle {
             }
             queue.push_back(QueuedSpeech {
                 text,
+                voice: None,
                 completion: Some(completion),
             });
             displaced
@@ -301,10 +319,11 @@ impl TtsService {
         runtime: &Handle,
         settings: &TtsSettings,
         cache_dir: &Path,
+        voices: &VoiceLibrary,
     ) -> Self {
         let model_dir = installed_model_dir(cache_dir);
         let engine: Arc<dyn TtsEngine> =
-            match SupertonicEngine::new(&settings.supertonic, &model_dir) {
+            match SupertonicEngine::new(&settings.supertonic, &model_dir, voices.clone()) {
                 Ok(engine) => {
                     Arc::new(engine.with_timeout(Duration::from_secs(settings.timeout_seconds)))
                 }
@@ -415,7 +434,7 @@ async fn run_worker(
             shared.wake.notified().await;
             continue;
         };
-        let work = speak_one(engine.as_ref(), player.as_ref(), &phrase.text, &out_dir);
+        let work = speak_one(engine.as_ref(), player.as_ref(), &phrase, &out_dir);
         shared.speaking.send_replace(true);
         let outcome = until_stopped(work, stop.changed()).await;
         shared.speaking.send_replace(false);
@@ -468,23 +487,24 @@ pub(crate) async fn until_stopped<T>(
 async fn speak_one(
     engine: &dyn TtsEngine,
     player: &dyn AudioPlayer,
-    phrase: &SpeechText,
+    phrase: &QueuedSpeech,
     out_dir: &Path,
 ) -> Result<(), Failure> {
-    let chunks = engine.split_for_streaming(phrase);
+    let synthesize = |chunk| match phrase.voice {
+        Some(voice) => engine.synthesize_with_voice(voice, chunk, out_dir),
+        None => engine.synthesize(chunk, out_dir),
+    };
+    let chunks = engine.split_for_streaming(&phrase.text);
     if chunks.is_empty() {
         return Err(Failure::Synthesis(TtsError::Failed(
             "no hay nada que leer en el texto".into(),
         )));
     }
-    let first = engine
-        .synthesize(&chunks[0], out_dir)
-        .await
-        .map_err(Failure::Synthesis)?;
+    let first = synthesize(&chunks[0]).await.map_err(Failure::Synthesis)?;
     let mut current = ClipFile(first);
     for next_chunk in &chunks[1..] {
         let play_fut = player.play(&current.0);
-        let synth_fut = engine.synthesize(next_chunk, out_dir);
+        let synth_fut = synthesize(next_chunk);
         let (play_res, synth_res) = join_two(play_fut, synth_fut).await;
         // Envuelve el siguiente clip antes de propagar errores para no dejar archivos huérfanos.
         let next_clip = synth_res.map(ClipFile);
@@ -705,6 +725,8 @@ mod tests {
     #[derive(Default)]
     struct FakeEngine {
         texts: Mutex<Vec<String>>,
+        /// Voces pedidas por llamada: solo las de las pruebas de voz.
+        voices: Mutex<Vec<u32>>,
         fail_first: AtomicBool,
         /// Con `true`, la síntesis se queda esperando hasta que se abra.
         gate: Mutex<Option<Arc<Notify>>>,
@@ -732,6 +754,16 @@ mod tests {
                 std::mem::forget(_cut);
                 Ok(AudioClip { path })
             })
+        }
+
+        fn synthesize_with_voice<'a>(
+            &'a self,
+            voice: u32,
+            text: &'a SpeechText,
+            out_dir: &'a Path,
+        ) -> SynthFuture<'a> {
+            self.voices.lock().unwrap().push(voice);
+            self.synthesize(text, out_dir)
         }
     }
 
@@ -1388,5 +1420,15 @@ mod tests {
         let remaining = fs::read_dir(&dir).map_or(0, |entries| entries.count());
         let _ = fs::remove_dir_all(&dir);
         assert_eq!(remaining, 0);
+    }
+
+    #[test]
+    fn solo_la_prueba_de_voz_pide_una_voz_concreta() {
+        let fixture = fixture("prueba-de-voz", 4);
+        let handle = fixture.service.handle();
+        handle.speak("normal").unwrap();
+        handle.preview("prueba", 12).unwrap();
+        fixture.eventually("suenan las dos", |f| f.played() == 2);
+        assert_eq!(*fixture.engine.voices.lock().unwrap(), [12]);
     }
 }

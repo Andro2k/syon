@@ -15,7 +15,8 @@ use crate::{
     reward_catalog::RewardCatalogs,
     rewards::{LogOverlay, RewardObserver, RewardService, load_book},
     settings_loading::{read_settings, recover, recover_sections},
-    tts::TtsService,
+    tts::{TtsService, is_model_installed},
+    voices::Voices,
     webhooks::{WebhookService, WebhookStats, WebhookTestReport, load_endpoints, send_test},
 };
 use std::{error::Error, fmt, io, net::SocketAddr, path::PathBuf, sync::Arc, time::Instant};
@@ -31,6 +32,7 @@ use syon_platform_twitch as twitch;
 use syon_storage_credentials::{TomlCredentialStore, TomlWebhookStore};
 use syon_storage_sqlite::SqliteRewardStore;
 use syon_storage_toml::TomlSettingsStore;
+use syon_tts_supertonic::VoiceLibrary;
 use syon_webhook_reqwest::ReqwestWebhookSender;
 use tokio::{
     runtime::{Builder, Handle, Runtime},
@@ -56,6 +58,9 @@ pub struct Engine {
     reward_catalogs: RewardCatalogs,
     chat_worker: Option<tokio::task::JoinHandle<()>>,
     tts: Option<TtsService>,
+    /// Voz que solo sirve para las pruebas cuando `[tts] enabled` está apagado: no lee el chat.
+    preview_tts: Option<TtsService>,
+    voice_library: VoiceLibrary,
     rewards: RewardService,
     music: Option<MusicService>,
     overlay: Option<OverlayRuntime>,
@@ -198,12 +203,17 @@ impl Engine {
         let (tts_settings, _) = watch::channel(loaded.settings.tts.clone());
         let chat_worker = (!loaded.settings.chat.commands.is_empty())
             .then(|| spawn_chat_worker(&runtime, &bus, &chat, chat_settings.subscribe()));
+        let voice_library = VoiceLibrary::new(
+            paths.cache_dir().join("voices"),
+            loaded.settings.tts.supertonic.voice,
+        );
         let tts = loaded.settings.tts.enabled.then(|| {
             log::info!("engine: voz activada");
             let mut service = TtsService::with_adapters(
                 runtime.handle(),
                 &loaded.settings.tts,
                 paths.cache_dir(),
+                &voice_library,
             );
             if loaded.settings.tts.read_chat {
                 service.read_chat(
@@ -262,6 +272,8 @@ impl Engine {
             reward_catalogs: RewardCatalogs::default(),
             chat_worker,
             tts,
+            preview_tts: None,
+            voice_library,
             rewards,
             music,
             overlay,
@@ -380,6 +392,50 @@ impl Engine {
         self.tts.as_ref().map(TtsService::handle)
     }
 
+    /// Las voces del modelo y las descargables.
+    #[must_use]
+    pub fn voices(&self) -> Voices {
+        Voices::new(self.voice_library.clone(), self.runtime_handle())
+    }
+
+    /// Si el modelo de voz está instalado; sin él no suena ninguna voz.
+    #[must_use]
+    pub fn tts_model_installed(&self) -> bool {
+        is_model_installed(self.paths.cache_dir())
+    }
+
+    /// Lee `text` con la voz `voice` sin guardarla. Con `[tts] enabled` apagado usa una voz aparte que no lee el
+    /// chat. La primera vez carga el modelo en el hilo que la llama.
+    pub fn preview_voice(&mut self, voice: u32, text: &str) -> Result<(), String> {
+        if !self.tts_model_installed() {
+            return Err("el modelo de voz no está instalado".to_owned());
+        }
+        let handle = if let Some(handle) = self.tts() {
+            handle
+        } else {
+            self.preview_tts
+                .get_or_insert_with(|| {
+                    TtsService::with_adapters(
+                        self.runtime.handle(),
+                        &self.settings.tts,
+                        self.paths.cache_dir(),
+                        &self.voice_library,
+                    )
+                })
+                .handle()
+        };
+        handle
+            .preview(text, voice)
+            .map_err(|error| error.to_string())
+    }
+
+    /// Corta lo que suene y vacía la cola de la voz.
+    pub fn stop_voice(&self) {
+        for service in [&self.tts, &self.preview_tts].into_iter().flatten() {
+            service.handle().stop();
+        }
+    }
+
     /// Arranca la voz aunque `[tts] enabled` esté apagado.
     ///
     /// Sirve al comando de prueba `syon tts`: usa los adaptadores configurados sin arrancar
@@ -393,6 +449,7 @@ impl Engine {
             self.runtime.handle(),
             &self.settings.tts,
             self.paths.cache_dir(),
+            &self.voice_library,
         );
         if self.settings.tts.read_chat {
             service.read_chat(
@@ -510,6 +567,8 @@ impl Engine {
         self.settings = loaded.settings;
         self.chat_settings.send_replace(self.settings.chat.clone());
         self.tts_settings.send_replace(self.settings.tts.clone());
+        self.voice_library
+            .select(self.settings.tts.supertonic.voice);
         if self.chat_worker.is_none() && !self.settings.chat.commands.is_empty() {
             self.chat_worker = Some(spawn_chat_worker(
                 &self.runtime,
