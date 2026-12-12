@@ -168,7 +168,8 @@ impl Default for TtsSettings {
 /// Ajustes del motor Supertonic-3 integrado (ADR-0030).
 #[derive(Debug, Clone, PartialEq)]
 pub struct TtsSupertonicSettings {
-    /// Número de voz de estilo, de 0 a 9. El defecto es la 5, que eligió el autor al oír las diez.
+    /// Número de voz de estilo: de 0 a 9 las que trae el modelo y de 10 a 49 las descargables (ADR-0047).
+    /// El defecto es la 5, que eligió el autor al oír las diez.
     pub voice: u32,
     /// Velocidad de habla, de 0.5 a 2.0; 1.0 es la normal.
     pub speed: f32,
@@ -179,8 +180,8 @@ pub struct TtsSupertonicSettings {
 impl TtsSupertonicSettings {
     /// Voz por defecto: la 5, elegida por el autor el 2026-12-04 al oír las diez.
     pub const DEFAULT_VOICE: u32 = 5;
-    /// Voz más alta que admite el modelo.
-    pub const MAX_VOICE: u32 = 9;
+    /// Voz más alta que se puede elegir: las diez del modelo más las cuarenta descargables.
+    pub const MAX_VOICE: u32 = 49;
     /// Pasos por defecto, provisionales hasta oír la diferencia.
     pub const DEFAULT_STEPS: u32 = 8;
     /// Menos pasos que este no se admiten.

@@ -750,7 +750,7 @@ mod tests {
             ("[tts]\nqueue_size = 101\n", "tts.queue_size"),
             ("[tts]\ntimeout_seconds = 0\n", "tts.timeout_seconds"),
             ("[tts]\ntimeout_seconds = 301\n", "tts.timeout_seconds"),
-            ("[tts.supertonic]\nvoice = 10\n", "tts.supertonic.voice"),
+            ("[tts.supertonic]\nvoice = 50\n", "tts.supertonic.voice"),
             ("[tts.supertonic]\nspeed = 0.4\n", "tts.supertonic.speed"),
             ("[tts.supertonic]\nspeed = nan\n", "tts.supertonic.speed"),
             ("[tts.supertonic]\nsteps = 3\n", "tts.supertonic.steps"),

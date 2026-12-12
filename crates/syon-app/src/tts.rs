@@ -105,11 +105,23 @@ pub type SynthFuture<'a> = Pin<Box<dyn Future<Output = Result<AudioClip, TtsErro
 
 /// Puerto de síntesis de voz: convierte un texto en un archivo WAV.
 ///
-/// La voz y la velocidad no se pasan por llamada: son ajustes del adaptador, fijos al construirlo.
+/// La voz elegida y la velocidad son ajustes del adaptador; solo una prueba de voz pide otra por llamada.
 pub trait TtsEngine: Send + Sync {
     /// Sintetiza `text` en un WAV dentro de `out_dir`. Quien recibe el [`AudioClip`] borra el
     /// archivo al terminar.
     fn synthesize<'a>(&'a self, text: &'a SpeechText, out_dir: &'a Path) -> SynthFuture<'a>;
+
+    /// Como [`TtsEngine::synthesize`], con la voz `voice` en lugar de la elegida: sirve para oír una voz sin
+    /// guardarla. Un motor con una sola voz usa la suya.
+    fn synthesize_with_voice<'a>(
+        &'a self,
+        voice: u32,
+        text: &'a SpeechText,
+        out_dir: &'a Path,
+    ) -> SynthFuture<'a> {
+        let _ = voice;
+        self.synthesize(text, out_dir)
+    }
 
     /// Divide un texto en fragmentos para sintetizarlos y reproducirlos en orden. Por defecto
     /// devuelve el texto completo como un único fragmento.
