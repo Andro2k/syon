@@ -40,7 +40,7 @@ use std::{
 use syon_app::{
     AdminError, AvatarKey, ChatCommand, ChatSettings, ConnectionStatus, EmoteImage, MappingEdit,
     NewMapping, NewReward, OverlaySettings, RewardStore, Settings, Track, UiSettings, VideoId,
-    WebhookEndpointStore,
+    VoiceEntry, WebhookEndpointStore,
 };
 use syon_domain::{Event, EventKind, Platform};
 use syon_engine::{
@@ -184,6 +184,19 @@ pub enum UiMessage {
     MusicLibrary(MusicLibraryData),
     /// Cómo salió la última orden de música.
     MusicFeedback(MusicFeedback),
+    /// Las voces que hay y si el modelo está instalado.
+    Voices {
+        /// Las del modelo y las descargables.
+        entries: Vec<VoiceEntry>,
+        /// Si el modelo de voz está instalado.
+        model_installed: bool,
+    },
+    /// Empezó la descarga de una voz.
+    VoiceDownloading(u32),
+    /// Terminó la descarga de una voz, bien o mal.
+    VoiceDownloaded(u32),
+    /// El error de la última orden de voz, o `None` si salió bien.
+    VoiceError(Option<String>),
     /// Los destinos de webhooks que hay guardados ahora.
     Webhooks(WebhooksState),
     /// Un alta, baja o interruptor de un destino no se pudo hacer; el texto dice por qué.
@@ -472,6 +485,18 @@ fn describe_outcome(outcome: &RewardOutcome) -> Option<String> {
             t!("bridge-reward-overlay-failed", error = error.to_string())
         }
     })
+}
+
+/// Manda las voces que hay ahora.
+fn send_voices(engine: &SharedEngine, sender: &UiSender) {
+    let guard = engine.read().unwrap_or_else(PoisonError::into_inner);
+    let entries = guard.voices().entries();
+    let model_installed = guard.tts_model_installed();
+    drop(guard);
+    sender.send(UiMessage::Voices {
+        entries,
+        model_installed,
+    });
 }
 
 /// Toma el cerrojo de lectura del engine sin esperar; `None` si alguien lo tiene para escribir. Un cerrojo
@@ -1102,6 +1127,65 @@ impl EngineBridge {
             };
             sender.send(UiMessage::MusicFeedback(feedback));
             sender.send(UiMessage::MusicLibrary(read_library(music, reopen)));
+        })
+    }
+
+    /// Lee las voces y avisa `Voices`.
+    pub fn load_voices(&self) -> io::Result<()> {
+        self.spawn_task("voces", |engine, sender| send_voices(engine, sender))
+    }
+
+    /// Descarga una voz en un hilo propio, sin retener el engine mientras tanto.
+    pub fn download_voice(&self, voice: u32) -> io::Result<()> {
+        self.spawn_task("voz-descarga", move |engine, sender| {
+            let voices = engine
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .voices();
+            sender.send(UiMessage::VoiceDownloading(voice));
+            let result = voices.download_blocking(voice);
+            send_voices(engine, sender);
+            sender.send(UiMessage::VoiceDownloaded(voice));
+            sender.send(UiMessage::VoiceError(result.err()));
+        })
+    }
+
+    /// Borra una voz descargada.
+    pub fn remove_voice(&self, voice: u32) -> io::Result<()> {
+        self.spawn_task("voz-baja", move |engine, sender| {
+            let voices = engine
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .voices();
+            let result = voices.remove(voice);
+            send_voices(engine, sender);
+            sender.send(UiMessage::VoiceError(result.err()));
+        })
+    }
+
+    /// Guarda la voz elegida y avisa igual que [`Self::save_commands`].
+    pub fn save_voice(&self, voice: u32) -> io::Result<()> {
+        self.save_settings("voz", move |engine| engine.save_voice(voice))
+    }
+
+    /// Lee `text` con la voz `voice`. La primera vez carga el modelo, así que puede tardar.
+    pub fn preview_voice(&self, voice: u32, text: String) -> io::Result<()> {
+        self.spawn_task("voz-prueba", move |engine, sender| {
+            let result = engine
+                .write()
+                .unwrap_or_else(PoisonError::into_inner)
+                .preview_voice(voice, &text);
+            sender.send(UiMessage::VoiceError(result.err()));
+        })
+    }
+
+    /// Corta lo que suene.
+    pub fn stop_voice(&self) -> io::Result<()> {
+        self.spawn_task("voz-detener", |engine, _| {
+            engine
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .stop_voice();
         })
     }
 

@@ -9,5 +9,6 @@ pub(crate) mod dashboard;
 pub(crate) mod music;
 pub(crate) mod rewards;
 pub(crate) mod settings;
+pub(crate) mod voice;
 pub(crate) mod webhooks;
 pub(crate) mod widgets;

@@ -1,4 +1,4 @@
-# Barra lateral, cabecera de la página y esqueleto de las pantallas que aún no existen.
+# Barra lateral y cabecera de la página.
 nav-dashboard = Panel
 nav-chat = Chat
 nav-commands = Comandos
@@ -14,5 +14,4 @@ group-app = Aplicación
 
 shell-expand-sidebar = Desplegar la barra lateral
 shell-collapse-sidebar = Plegar la barra lateral
-shell-coming-soon = Próximamente
 status-platform = { $platform }: { $state }

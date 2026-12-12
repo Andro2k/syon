@@ -15,7 +15,7 @@ use std::{
 };
 use syon_app::{
     AvatarFormat, AvatarKey, ChatSettings, ConnectionStatus, EmoteImage, PlatformReward,
-    PlaylistSummary, QueueEntry, RewardMapping, Settings, TopTrack, Track, VideoId,
+    PlaylistSummary, QueueEntry, RewardMapping, Settings, TopTrack, Track, VideoId, VoiceEntry,
     WebhookEndpoint, WebhookEventType, WebhookFormat, WebhookPlatform,
 };
 use syon_domain::{ChatEmote, ChatRoles, Event, EventKind, MessageId, Platform, Timestamp};
@@ -659,6 +659,19 @@ impl MusicLibrary {
     }
 }
 
+/// Las voces de la pantalla de voz, lo que se está descargando y el último error.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct VoicesModel {
+    /// Las voces del modelo y las descargables; vacío hasta que el puente las lee.
+    pub entries: Vec<VoiceEntry>,
+    /// Si el modelo de voz está instalado.
+    pub model_installed: bool,
+    /// Voces que se están descargando.
+    pub downloading: Vec<u32>,
+    /// Por qué falló la última orden.
+    pub error: Option<String>,
+}
+
 /// Las pistas recientes y las más oídas, para las listas de la pantalla de música.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MusicHistoryData {
@@ -973,6 +986,8 @@ pub struct UiState {
     pub music_library: MusicLibrary,
     /// Pistas recientes y ranking de la música.
     pub music_history: MusicHistoryData,
+    /// Las voces de la síntesis.
+    pub voices: VoicesModel,
     /// Carátulas de la música.
     pub covers: CoversModel,
     /// Overlays.
@@ -1000,6 +1015,7 @@ impl UiState {
             music: MusicModel::default(),
             music_library: MusicLibrary::default(),
             music_history: MusicHistoryData::default(),
+            voices: VoicesModel::default(),
             covers: CoversModel::default(),
             overlays: OverlaysModel::default(),
             bus: BusLoad::default(),
@@ -1117,6 +1133,24 @@ impl UiState {
                 },
             ),
             UiMessage::Cover { id, state } => self.covers.set(id, state),
+            UiMessage::Voices {
+                entries,
+                model_installed,
+            } => {
+                self.voices.entries = entries;
+                self.voices.model_installed = model_installed;
+                true
+            }
+            UiMessage::VoiceDownloading(voice) => {
+                self.voices.downloading.push(voice);
+                self.voices.error = None;
+                true
+            }
+            UiMessage::VoiceDownloaded(voice) => {
+                self.voices.downloading.retain(|id| *id != voice);
+                true
+            }
+            UiMessage::VoiceError(error) => replace(&mut self.voices.error, error),
             UiMessage::MusicFeedback(feedback) => {
                 self.music_library.set_feedback(feedback);
                 true
