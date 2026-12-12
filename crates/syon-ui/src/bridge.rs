@@ -1132,7 +1132,7 @@ impl EngineBridge {
 
     /// Lee las voces y avisa `Voices`.
     pub fn load_voices(&self) -> io::Result<()> {
-        self.spawn_task("voces", |engine, sender| send_voices(engine, sender))
+        self.spawn_task("voces", send_voices)
     }
 
     /// Descarga una voz en un hilo propio, sin retener el engine mientras tanto.
