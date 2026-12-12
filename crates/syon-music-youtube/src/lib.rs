@@ -13,6 +13,7 @@ mod js;
 mod parse;
 mod player_script;
 mod profiles;
+mod solver;
 #[cfg(test)]
 mod test_support;
 

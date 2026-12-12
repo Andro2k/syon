@@ -3,6 +3,9 @@
 - Estado: Aceptada por el autor el 2026-12-06 al decidir D10 del [diseño 011](../designs/011-musica-y-playlists.md)
   («hagamos algo como lo que tiene Sonora»); el reparto exacto de lo que ejecuta el motor lo escribió Claude-C
 - Fecha: 2026-12-06
+- Nota (2026-12-12): el reparto de lo que ejecuta el motor, que aquí son dos funciones extraídas del script, lo sustituye el
+  [ADR-0046](0046-solver-de-yt-dlp-ejs.md): el script entero, preprocesado por el solver de yt-dlp/ejs. El motor, `rquickjs`,
+  sigue siendo el de esta decisión.
 
 ## Contexto
 

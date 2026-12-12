@@ -171,19 +171,9 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         .position(|window| window == needle)
 }
 
-/// Un script sintético con la forma de lo que se busca: un objeto auxiliar con operaciones, la
-/// función de la firma, una tabla global de la que depende la función de `n`, una expresión
-/// regular con llaves y comillas dentro del cuerpo, y la llamada que lee `.get("n")`.
-pub(crate) const PLAYER_SCRIPT: &str = r#"
-var Hx={rv:function(a){a.reverse()},sw:function(a,b){var c=a[0];a[0]=a[b%a.length];a[b%a.length]=c},sp:function(a,b){a.splice(0,b)}};
-var Tbl="alpha;beta;gamma".split(";");
-var Junk=function(a){return a.replace(/[{"]+/g,"")};
-Qz=function(a){a=a.split("");Hx.sw(a,3);Hx.rv(a,0);Hx.sp(a,2);return a.join("")};
-function Nf(a){if(/[}"]/.test(a)){return a}var b=a.split(""),c=Tbl[1];b.reverse();return b.join("")+c}
-var Arr=[Nf];
-var cfg={signatureTimestamp:20123,other:1};
-function load(a,b){b=a.get("n"))&&(b=Arr[0](b),a.set("n",b))}
-"#;
+/// Un script de reproductor de mentira: el cliente solo le lee el `signatureTimestamp` y se lo da
+/// al solver, que en las pruebas es [`crate::solver::Solver::STUB`] y no lo interpreta.
+pub(crate) const PLAYER_SCRIPT: &str = "var cfg={signatureTimestamp:20123,other:1};";
 
 /// Identificador de reproductor que anuncia el servidor falso.
 pub(crate) const PLAYER_ID: &str = "ab12cd34";

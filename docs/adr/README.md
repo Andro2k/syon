@@ -70,6 +70,7 @@ stateDiagram-v2
 | [0043](0043-avatares-de-usuarios-en-sqlite.md) | Avatares de los usuarios del chat en `avatars.sqlite3` | Aceptada |
 | [0044](0044-preferencias-de-la-interfaz-y-carpeta-de-temas.md) | Preferencias de la interfaz en `[ui]` y temas en una carpeta `themes` | Aceptada |
 | [0045](0045-conexion-por-plataforma-y-reconexion-automatica.md) | Conexión por plataforma desde Ajustes y reconexión automática | Aceptada |
+| [0046](0046-solver-de-yt-dlp-ejs.md) | Solver de yt-dlp/ejs para el script del reproductor de YouTube | Aceptada |
 
 Para crear uno nuevo: copiar [0000-plantilla.md](0000-plantilla.md), usar el
 siguiente número libre y añadir la fila a esta tabla en el mismo commit.
