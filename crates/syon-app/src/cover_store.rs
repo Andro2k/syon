@@ -35,6 +35,18 @@ pub fn is_trusted_cover_url(url: &str) -> bool {
     })
 }
 
+/// La dirección de la que se baja la carátula de `url`. La miniatura `hqdefault` de YouTube es de 4:3 con franjas negras
+/// arriba y abajo cosidas a la imagen; `mqdefault` es de 16:9 sin franjas, y recortada al centro en un cuadrado deja la
+/// portada entera en las pistas de artista («Topic») y el centro del fotograma en el resto. Cualquier otra dirección se
+/// deja como está.
+#[must_use]
+pub fn cover_download_url(url: &str) -> String {
+    match url.strip_suffix("/hqdefault.jpg") {
+        Some(base) if base.contains("ytimg.com/vi/") => format!("{base}/mqdefault.jpg"),
+        _ => url.to_owned(),
+    }
+}
+
 /// Almacén de carátulas: la baja si no la tiene y devuelve la ruta del archivo.
 pub trait CoverStore: Send + Sync {
     /// Devuelve la carátula de la pista `id`, bajándola de `url` a la caché si aún no está. Con una `url` que no sea de
@@ -55,6 +67,21 @@ mod tests {
         ));
         assert!(is_trusted_cover_url("https://yt3.ggpht.com/a"));
         assert!(is_trusted_cover_url("https://I.YTIMG.COM/a.jpg"));
+    }
+
+    #[test]
+    fn la_miniatura_sin_franjas_sustituye_a_hqdefault_solo_en_los_cdn_de_videos() {
+        assert_eq!(
+            cover_download_url("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg"),
+            "https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg"
+        );
+        for same in [
+            "https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg",
+            "https://lh3.googleusercontent.com/hqdefault.jpg",
+            "https://yt3.ggpht.com/a=s88",
+        ] {
+            assert_eq!(cover_download_url(same), same);
+        }
     }
 
     #[test]

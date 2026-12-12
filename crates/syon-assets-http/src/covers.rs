@@ -15,7 +15,9 @@ use std::{
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
-use syon_app::{CoverStore, ImageError, ImageFuture, VideoId, is_trusted_cover_url};
+use syon_app::{
+    CoverStore, ImageError, ImageFuture, VideoId, cover_download_url, is_trusted_cover_url,
+};
 use tokio::fs;
 
 /// Carpeta de las carátulas dentro de la caché.
@@ -98,7 +100,7 @@ impl HttpCoverStore {
                 "la dirección de la carátula no es de YouTube".to_owned(),
             ));
         }
-        self.load(id, url).await
+        self.load(id, &cover_download_url(url)).await
     }
 }
 
