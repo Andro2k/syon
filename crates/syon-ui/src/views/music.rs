@@ -492,7 +492,14 @@ impl MusicView {
             );
         }
 
-        card(cx).child(h_flex().gap_6().items_start().flex_wrap().child(left).child(next))
+        card(cx).child(
+            h_flex()
+                .gap_6()
+                .items_start()
+                .flex_wrap()
+                .child(left)
+                .child(next),
+        )
     }
 
     /// Cuadrícula de las últimas pistas con su carátula; tocar una la pone en la cola.
