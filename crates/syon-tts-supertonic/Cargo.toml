@@ -12,6 +12,9 @@ syon-app.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 sherpa-onnx.workspace = true
 serde_json.workspace = true
+log.workspace = true
+reqwest.workspace = true
+sha2.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "sync"] }

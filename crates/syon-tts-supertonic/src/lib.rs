@@ -5,7 +5,10 @@
 
 #![warn(missing_docs)]
 
+mod catalog;
 mod engine;
 mod text;
+mod voices;
 
 pub use engine::{MODEL_FILES, SupertonicEngine, is_model_complete};
+pub use voices::{VoiceError, VoiceLibrary};

@@ -1,9 +1,9 @@
 use std::{
     collections::HashMap,
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -15,7 +15,7 @@ use sherpa_onnx::{
 };
 use syon_app::{AudioClip, SpeechText, SynthFuture, TtsEngine, TtsError, TtsSupertonicSettings};
 
-use crate::text;
+use crate::{text, voices::VoiceLibrary};
 
 /// Archivos que debe traer la carpeta del modelo. Si falta uno, el motor no está disponible.
 pub const MODEL_FILES: [&str; 7] = [
@@ -44,11 +44,54 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(20);
 /// Sintetiza frase a frase para poder cancelar y respetar el plazo. No usa un programa externo ni
 /// rutas descubiertas en `PATH`.
 pub struct SupertonicEngine {
-    tts: Arc<OfflineTts>,
-    voice: i32,
+    model: Arc<Model>,
     speed: f32,
     steps: i32,
     timeout: Duration,
+}
+
+/// El modelo cargado y con qué estado de las voces se cargó. Descargar o quitar una voz obliga a cargarlo de nuevo,
+/// porque `sherpa-onnx` solo lee las voces al crearlo.
+struct Model {
+    dir: PathBuf,
+    voices: VoiceLibrary,
+    loaded: Mutex<(u64, Arc<OfflineTts>)>,
+}
+
+impl Model {
+    /// El modelo al día con las voces descargadas. Bloquea mientras carga.
+    fn current(&self) -> Result<Arc<OfflineTts>, TtsError> {
+        let mut loaded = self.loaded.lock().unwrap_or_else(PoisonError::into_inner);
+        let generation = self.voices.generation();
+        if loaded.0 != generation {
+            *loaded = (generation, Arc::new(load(&self.dir, &self.voices)?));
+        }
+        Ok(Arc::clone(&loaded.1))
+    }
+}
+
+fn load(model_dir: &Path, voices: &VoiceLibrary) -> Result<OfflineTts, TtsError> {
+    let file = |name: &str| Some(model_dir.join(name).to_string_lossy().into_owned());
+    let voice_style = voices.voice_file(&model_dir.join("voice.bin"));
+    let config = OfflineTtsConfig {
+        model: OfflineTtsModelConfig {
+            supertonic: OfflineTtsSupertonicModelConfig {
+                duration_predictor: file("duration_predictor.int8.onnx"),
+                text_encoder: file("text_encoder.int8.onnx"),
+                vector_estimator: file("vector_estimator.int8.onnx"),
+                vocoder: file("vocoder.int8.onnx"),
+                tts_json: file("tts.json"),
+                unicode_indexer: file("unicode_indexer.bin"),
+                voice_style: Some(voice_style.to_string_lossy().into_owned()),
+            },
+            num_threads: default_num_threads(),
+            debug: false,
+            provider: Some("cpu".to_owned()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    OfflineTts::create(&config).ok_or(TtsError::NotAvailable)
 }
 
 /// Avisa a la tarea de síntesis de que nadie espera su resultado: se activa al soltar el future
@@ -71,35 +114,25 @@ pub fn is_model_complete(model_dir: &Path) -> bool {
 
 impl SupertonicEngine {
     /// Crea el motor en la carpeta de modelo administrada por SYON. Sin carpeta, con archivos que
-    /// faltan o si el motor nativo no carga, devuelve `TtsError::NotAvailable`.
-    pub fn new(settings: &TtsSupertonicSettings, model_dir: &Path) -> Result<Self, TtsError> {
+    /// faltan o si el motor nativo no carga, devuelve `TtsError::NotAvailable`. La voz sale de `voices`, que
+    /// puede cambiarla con el motor en marcha.
+    pub fn new(
+        settings: &TtsSupertonicSettings,
+        model_dir: &Path,
+        voices: VoiceLibrary,
+    ) -> Result<Self, TtsError> {
         if !is_model_complete(model_dir) {
             return Err(TtsError::NotAvailable);
         }
-        let file = |name: &str| Some(model_dir.join(name).to_string_lossy().into_owned());
-        let config = OfflineTtsConfig {
-            model: OfflineTtsModelConfig {
-                supertonic: OfflineTtsSupertonicModelConfig {
-                    duration_predictor: file("duration_predictor.int8.onnx"),
-                    text_encoder: file("text_encoder.int8.onnx"),
-                    vector_estimator: file("vector_estimator.int8.onnx"),
-                    vocoder: file("vocoder.int8.onnx"),
-                    tts_json: file("tts.json"),
-                    unicode_indexer: file("unicode_indexer.bin"),
-                    voice_style: file("voice.bin"),
-                },
-                num_threads: default_num_threads(),
-                debug: false,
-                provider: Some("cpu".to_owned()),
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let tts = OfflineTts::create(&config).ok_or(TtsError::NotAvailable)?;
-        let (voice, speed, steps) = sanitize(settings);
+        let generation = voices.generation();
+        let tts = load(model_dir, &voices)?;
+        let (speed, steps) = sanitize(settings);
         Ok(Self {
-            tts: Arc::new(tts),
-            voice,
+            model: Arc::new(Model {
+                dir: model_dir.to_path_buf(),
+                voices,
+                loaded: Mutex::new((generation, Arc::new(tts))),
+            }),
             speed,
             steps,
             timeout: DEFAULT_TIMEOUT,
@@ -115,33 +148,55 @@ impl SupertonicEngine {
     }
 }
 
+impl SupertonicEngine {
+    async fn speak_as(
+        &self,
+        voice: u32,
+        text: &SpeechText,
+        out_dir: &Path,
+    ) -> Result<AudioClip, TtsError> {
+        // El motor nativo no admite bytes nulos en el texto.
+        let text = text.as_str().replace('\0', " ");
+        let out_dir = out_dir.to_path_buf();
+        // Recargar tras descargar una voz no cuenta para el plazo de la frase.
+        let model = Arc::clone(&self.model);
+        let tts = tokio::task::spawn_blocking(move || model.current())
+            .await
+            .map_err(|_| TtsError::Failed("la carga de la voz terminó sin respuesta".into()))??;
+        let params = Params {
+            voice: i32::try_from(voice).unwrap_or(0),
+            speed: self.speed,
+            steps: self.steps,
+        };
+        let deadline = Instant::now() + self.timeout;
+        let cancel = Arc::new(AtomicBool::new(false));
+        // Si este future se suelta o vence el plazo, la tarea nativa se detiene antes de la
+        // siguiente frase y borra lo que hubiera escrito.
+        let _guard = CancelOnDrop(Arc::clone(&cancel));
+        let task = tokio::task::spawn_blocking(move || {
+            render(&tts, &text, &out_dir, params, deadline, &cancel)
+        });
+        match tokio::time::timeout(self.timeout, task).await {
+            Ok(joined) => joined.map_err(|_| {
+                TtsError::Failed("la tarea de síntesis terminó sin respuesta".into())
+            })?,
+            Err(_) => Err(TtsError::Timeout),
+        }
+    }
+}
+
 impl TtsEngine for SupertonicEngine {
     fn synthesize<'a>(&'a self, text: &'a SpeechText, out_dir: &'a Path) -> SynthFuture<'a> {
-        Box::pin(async move {
-            // El motor nativo no admite bytes nulos en el texto.
-            let text = text.as_str().replace('\0', " ");
-            let out_dir = out_dir.to_path_buf();
-            let tts = Arc::clone(&self.tts);
-            let params = Params {
-                voice: self.voice,
-                speed: self.speed,
-                steps: self.steps,
-            };
-            let deadline = Instant::now() + self.timeout;
-            let cancel = Arc::new(AtomicBool::new(false));
-            // Si este future se suelta o vence el plazo, la tarea nativa se detiene antes de la
-            // siguiente frase y borra lo que hubiera escrito.
-            let _guard = CancelOnDrop(Arc::clone(&cancel));
-            let task = tokio::task::spawn_blocking(move || {
-                render(&tts, &text, &out_dir, params, deadline, &cancel)
-            });
-            match tokio::time::timeout(self.timeout, task).await {
-                Ok(joined) => joined.map_err(|_| {
-                    TtsError::Failed("la tarea de síntesis terminó sin respuesta".into())
-                })?,
-                Err(_) => Err(TtsError::Timeout),
-            }
-        })
+        Box::pin(self.speak_as(self.model.voices.selected(), text, out_dir))
+    }
+
+    fn synthesize_with_voice<'a>(
+        &'a self,
+        voice: u32,
+        text: &'a SpeechText,
+        out_dir: &'a Path,
+    ) -> SynthFuture<'a> {
+        Box::pin(self.speak_as(self.model.voices.usable(voice), text, out_dir))
     }
 
     fn split_for_streaming(&self, text: &SpeechText) -> Vec<SpeechText> {
@@ -167,14 +222,9 @@ struct Params {
     steps: i32,
 }
 
-/// Vuelve a su valor por defecto lo que esté fuera de rango. `syon-storage-toml` ya lo rechaza al
-/// leer el archivo; esto protege a quien construya el motor con otros ajustes.
-fn sanitize(settings: &TtsSupertonicSettings) -> (i32, f32, i32) {
-    let voice = if settings.voice <= TtsSupertonicSettings::MAX_VOICE {
-        settings.voice
-    } else {
-        TtsSupertonicSettings::DEFAULT_VOICE
-    };
+/// Velocidad y pasos validados: lo que esté fuera de rango vuelve a su valor por defecto. `syon-storage-toml` ya lo
+/// rechaza al leer el archivo; esto protege a quien construya el motor con otros ajustes.
+fn sanitize(settings: &TtsSupertonicSettings) -> (f32, i32) {
     let speed = if settings.speed.is_finite() && (0.5..=2.0).contains(&settings.speed) {
         settings.speed
     } else {
@@ -187,11 +237,7 @@ fn sanitize(settings: &TtsSupertonicSettings) -> (i32, f32, i32) {
     } else {
         TtsSupertonicSettings::DEFAULT_STEPS
     };
-    (
-        i32::try_from(voice).unwrap_or(0),
-        speed,
-        i32::try_from(steps).unwrap_or(8),
-    )
+    (speed, i32::try_from(steps).unwrap_or(8))
 }
 
 /// La configuración de una llamada al motor, con el español pedido en `extra`.
@@ -333,12 +379,20 @@ mod tests {
         dir
     }
 
+    fn voices(root: &TempDir) -> VoiceLibrary {
+        VoiceLibrary::new(
+            root.path.join("voces"),
+            TtsSupertonicSettings::DEFAULT_VOICE,
+        )
+    }
+
     #[test]
     fn constructor_rechaza_un_modelo_no_instalado() {
         let root = TempDir::new("modelo-no-instalado");
         let result = SupertonicEngine::new(
             &TtsSupertonicSettings::default(),
             &root.path.join("ausente"),
+            voices(&root),
         );
         assert!(matches!(result, Err(TtsError::NotAvailable)));
     }
@@ -353,7 +407,7 @@ mod tests {
             assert!(!is_model_complete(&dir), "{missing}");
             assert!(
                 matches!(
-                    SupertonicEngine::new(&TtsSupertonicSettings::default(), &dir),
+                    SupertonicEngine::new(&TtsSupertonicSettings::default(), &dir, voices(&root)),
                     Err(TtsError::NotAvailable)
                 ),
                 "{missing}"
@@ -363,17 +417,17 @@ mod tests {
 
     #[test]
     fn ajustes_fuera_de_rango_vuelven_a_su_valor_por_defecto() {
-        let settings = |voice, speed, steps| TtsSupertonicSettings {
-            voice,
+        let settings = |speed, steps| TtsSupertonicSettings {
+            voice: 5,
             speed,
             steps,
         };
-        assert_eq!(sanitize(&settings(9, 2.0, 16)), (9, 2.0, 16));
-        assert_eq!(sanitize(&settings(0, 0.5, 4)), (0, 0.5, 4));
-        assert_eq!(sanitize(&settings(10, 0.4, 3)), (5, 1.0, 8));
-        assert_eq!(sanitize(&settings(5, 2.1, 17)), (5, 1.0, 8));
-        assert_eq!(sanitize(&settings(5, f32::NAN, 8)).1, 1.0);
-        assert_eq!(sanitize(&settings(5, f32::INFINITY, 8)).1, 1.0);
+        assert_eq!(sanitize(&settings(2.0, 16)), (2.0, 16));
+        assert_eq!(sanitize(&settings(0.5, 4)), (0.5, 4));
+        assert_eq!(sanitize(&settings(0.4, 3)), (1.0, 8));
+        assert_eq!(sanitize(&settings(2.1, 17)), (1.0, 8));
+        assert_eq!(sanitize(&settings(f32::NAN, 8)).0, 1.0);
+        assert_eq!(sanitize(&settings(f32::INFINITY, 8)).0, 1.0);
     }
 
     #[test]
@@ -472,8 +526,12 @@ mod tests {
             return;
         };
         let root = TempDir::new("modelo-real");
-        let engine =
-            SupertonicEngine::new(&TtsSupertonicSettings::default(), Path::new(&model)).unwrap();
+        let engine = SupertonicEngine::new(
+            &TtsSupertonicSettings::default(),
+            Path::new(&model),
+            voices(&root),
+        )
+        .unwrap();
         let text =
             SpeechText::new("Hola, esta es una prueba de voz. Tengo 1250 seguidores.").unwrap();
 

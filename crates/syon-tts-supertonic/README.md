@@ -51,16 +51,20 @@ Colores: morado, dominio · azul, puertos de `syon-app` · verde, adaptadores ·
 - Implementa `TtsEngine` con `SupertonicEngine::new(&TtsSupertonicSettings, &model_dir)` y `with_timeout` para el plazo de síntesis (`[tts] timeout_seconds`, que cuenta para el mensaje entero; 20 s por defecto en el adaptador).
 - Exige en la carpeta del modelo `duration_predictor.int8.onnx`, `text_encoder.int8.onnx`, `vector_estimator.int8.onnx`, `vocoder.int8.onnx`, `tts.json`, `unicode_indexer.bin` y `voice.bin` (`MODEL_FILES`). Si falta uno, o no hay carpeta, devuelve `TtsError::NotAvailable`.
 - Carga `OfflineTts` una vez, en CPU con dos hilos, y lo reutiliza para todos los mensajes.
-- Toma la voz (0 a 9), la velocidad (0,5 a 2,0) y los pasos (4 a 16) de `[tts.supertonic]`; lo que esté fuera de rango vuelve a su valor por defecto. Pide el español con `extra = {"lang": "es"}` en `GenerationConfig`, que es un `HashMap<String, serde_json::Value>`.
+- Toma la voz (0 a 49, ver abajo), la velocidad (0,5 a 2,0) y los pasos (4 a 16) de `[tts.supertonic]`; lo que esté fuera de rango vuelve a su valor por defecto. Pide el español con `extra = {"lang": "es"}` en `GenerationConfig`, que es un `HashMap<String, serde_json::Value>`.
 - Convierte en palabras españolas los enteros, con o sin puntos de millar (`1.250` y `1250` pasan a «mil doscientos cincuenta»); los decimales, los porcentajes y las horas se dejan al modelo.
 - Sintetiza frase a frase (se divide por `.`, `!`, `?` y saltos de línea, y los trozos largos se parten en un máximo de caracteres), con una llamada a `generate_with_config` por trozo. Entre llamadas comprueba la cancelación y el plazo, así que cancelar cuesta como mucho una frase. El callback devuelve `false` en cuanto se cancela, aunque con Supertonic no recorta el bloque en curso.
 - Une las muestras con una pausa corta, una constante provisional que el autor afina al oír, y las escribe de una vez con `sherpa_onnx::write` en un `.wav.part` que renombra al terminar: nadie ve un WAV a medias, y si se cancela o vence el plazo no queda ni `.wav` ni `.part`.
 - Ejecuta la síntesis en `spawn_blocking`, sin frenar el runtime asíncrono. Si se suelta el future o vence el plazo, la tarea nativa se detiene antes de la frase siguiente.
 
+## Voces
+
+`VoiceLibrary` reúne las diez voces del modelo (0 a 9: `F1`…`F5`, `M1`…`M5`) y cuarenta descargables (10 a 49: `P00`…`P39`, [ADR-0047](../../docs/adr/0047-voces-descargables.md)). La descarga se comprueba por tamaño, SHA-256 y forma. Como `sherpa-onnx` solo lee las voces al cargar el modelo, con voces descargadas se escribe un `bank.bin` de cincuenta en la carpeta de voces y el motor recarga antes de la frase siguiente.
+
 ## Qué no hace
 
 - No reproduce el audio ni borra el WAV que entrega: eso es del reproductor y del engine.
-- No instala ni descarga el modelo ni las bibliotecas nativas: los aporta el paquete, que `cargo xtask bundle-tts` verifica por tamaño y SHA-256, incluido el texto de la licencia OpenRAIL-M.
+- No instala ni descarga el modelo ni las bibliotecas nativas (sí las voces extra): los aporta el paquete, que `cargo xtask bundle-tts` verifica por tamaño y SHA-256, incluido el texto de la licencia OpenRAIL-M.
 - No registra el texto leído.
 - No hace cola ni limita el ritmo: un solo trabajador del engine llama a `synthesize` una vez cada vez.
 - No reproduce mientras sintetiza: el audio de un mensaje se entrega entero, así que un mensaje largo espera a que se sinteticen todas sus frases (`[tts] max_chars` acota la espera).
